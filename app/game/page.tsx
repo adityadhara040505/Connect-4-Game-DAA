@@ -164,6 +164,44 @@ const minimax = (board: number[][], depth: number, alpha: number, beta: number, 
     }
 };
 
+// --- GREEDY AI (Easy Mode) ---
+// Greedy: single-ply look-ahead only. No recursive search.
+// Priority: 1) win immediately, 2) block opponent win, 3) highest one-step heuristic score.
+const greedyMove = (board: number[][]): number => {
+    const validMoves = board[0].map((_, i) => i).filter(c => board[0][c] === 0);
+
+    // 1. If AI can win immediately, take it
+    for (const col of validMoves) {
+        const testBoard = board.map(r => [...r]);
+        for (let r = ROWS - 1; r >= 0; r--) {
+            if (testBoard[r][col] === 0) { testBoard[r][col] = AI; break; }
+        }
+        if (checkWinStatic(testBoard) === AI) return col;
+    }
+
+    // 2. Block opponent's immediate win
+    for (const col of validMoves) {
+        const testBoard = board.map(r => [...r]);
+        for (let r = ROWS - 1; r >= 0; r--) {
+            if (testBoard[r][col] === 0) { testBoard[r][col] = PLAYER; break; }
+        }
+        if (checkWinStatic(testBoard) === PLAYER) return col;
+    }
+
+    // 3. Pick the column with the best single-ply heuristic score
+    let bestScore = -Infinity;
+    let bestCol = validMoves[Math.floor(Math.random() * validMoves.length)];
+    for (const col of validMoves) {
+        const testBoard = board.map(r => [...r]);
+        for (let r = ROWS - 1; r >= 0; r--) {
+            if (testBoard[r][col] === 0) { testBoard[r][col] = AI; break; }
+        }
+        const s = scoreBoard(testBoard, AI);
+        if (s > bestScore) { bestScore = s; bestCol = col; }
+    }
+    return bestCol;
+};
+
 // --- MODAL COMPONENT ---
 
 function GameOverModal({ winner, onRestart, onHome }: { winner: number | 'draw', onRestart: () => void, onHome: () => void }) {
@@ -315,8 +353,11 @@ function GameContent() {
     useEffect(() => {
         if (currentPlayer === AI && !winner && isProcessing) {
             const timer = setTimeout(() => {
-                const depth = difficultyIdx === 0 ? 3 : difficultyIdx === 1 ? 5 : 7;
-                const [bestCol] = minimax(board, depth, -Infinity, Infinity, true);
+                // Easy: greedy single-ply approach (no minimax)
+                // Medium: minimax depth 5 | Hard: minimax depth 7
+                const bestCol = difficultyIdx === 0
+                    ? greedyMove(board)
+                    : minimax(board, difficultyIdx === 1 ? 5 : 7, -Infinity, Infinity, true)[0];
 
                 const nextBoard = dropPiece(board, bestCol!, AI);
                 if (nextBoard) {
