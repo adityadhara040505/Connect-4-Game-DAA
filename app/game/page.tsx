@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import Navbar from '../src/components/Navbar';
 import Footer from '../src/components/Footer';
@@ -24,7 +24,9 @@ const COLS = 7;
 const PLAYER = 1; // Yellow
 const AI = 2;     // Red
 
-// --- AI LOGIC TOOLS ---
+// ========================================
+// SHARED UTILITIES
+// ========================================
 
 const checkWinStatic = (board: number[][]) => {
     // Horizontal
@@ -54,6 +56,25 @@ const checkWinStatic = (board: number[][]) => {
     return null;
 };
 
+const getValidMoves = (board: number[][]) => {
+    return board[0].map((_, i) => i).filter(c => board[0][c] === 0);
+};
+
+const dropPieceStatic = (board: number[][], col: number, player: number): number[][] | null => {
+    const newBoard = board.map(r => [...r]);
+    for (let r = ROWS - 1; r >= 0; r--) {
+        if (newBoard[r][col] === 0) {
+            newBoard[r][col] = player;
+            return newBoard;
+        }
+    }
+    return null;
+};
+
+// ========================================
+// SCORING / EVALUATION (used by Greedy, Minimax, Hint)
+// ========================================
+
 const getScore = (window: number[], piece: number) => {
     let score = 0;
     const oppPiece = piece === PLAYER ? AI : PLAYER;
@@ -66,7 +87,7 @@ const getScore = (window: number[], piece: number) => {
     else if (count === 3 && empty === 1) score += 500;
     else if (count === 2 && empty === 2) score += 50;
 
-    if (oppCount === 3 && empty === 1) score -= 800; // Heuristic penalty for opponent threat
+    if (oppCount === 3 && empty === 1) score -= 800;
 
     return score;
 };
@@ -110,8 +131,54 @@ const scoreBoard = (board: number[][], piece: number) => {
     return score;
 };
 
+// ========================================
+// AI ALGORITHM 1: GREEDY / HEURISTIC (Easy)
+// ========================================
+// Evaluates ONLY the current board state — no lookahead.
+// Drops a piece in each valid column, scores the result, picks the best.
+
+const greedyMove = (board: number[][]): number => {
+    const validMoves = getValidMoves(board);
+    if (validMoves.length === 0) return -1;
+
+    // 1. Check for immediate win
+    for (const col of validMoves) {
+        const nb = dropPieceStatic(board, col, AI);
+        if (nb && checkWinStatic(nb) === AI) return col;
+    }
+
+    // 2. Block opponent's immediate win
+    for (const col of validMoves) {
+        const nb = dropPieceStatic(board, col, PLAYER);
+        if (nb && checkWinStatic(nb) === PLAYER) return col;
+    }
+
+    // 3. Score each move and pick the best
+    let bestScore = -Infinity;
+    let bestCol = validMoves[Math.floor(Math.random() * validMoves.length)];
+
+    for (const col of validMoves) {
+        const nb = dropPieceStatic(board, col, AI);
+        if (nb) {
+            const s = scoreBoard(nb, AI);
+            // Add small random noise for variety
+            const noisy = s + Math.random() * 10;
+            if (noisy > bestScore) {
+                bestScore = noisy;
+                bestCol = col;
+            }
+        }
+    }
+
+    return bestCol;
+};
+
+// ========================================
+// AI ALGORITHM 2: MINIMAX with Alpha-Beta Pruning (Medium)
+// ========================================
+
 const minimax = (board: number[][], depth: number, alpha: number, beta: number, maximizingPlayer: boolean): [number | null, number] => {
-    const validMoves = board[0].map((_, i) => i).filter(c => board[0][c] === 0);
+    const validMoves = getValidMoves(board);
     const result = checkWinStatic(board);
 
     if (depth === 0 || result || validMoves.length === 0) {
@@ -164,42 +231,190 @@ const minimax = (board: number[][], depth: number, alpha: number, beta: number, 
     }
 };
 
-// --- GREEDY AI (Easy Mode) ---
-// Greedy: single-ply look-ahead only. No recursive search.
-// Priority: 1) win immediately, 2) block opponent win, 3) highest one-step heuristic score.
-const greedyMove = (board: number[][]): number => {
-    const validMoves = board[0].map((_, i) => i).filter(c => board[0][c] === 0);
+// ========================================
+// AI ALGORITHM 3: MONTE CARLO TREE SEARCH (Hard)
+// ========================================
+// Uses UCB1 for selection, random rollouts for simulation, backpropagation for learning.
 
-    // 1. If AI can win immediately, take it
-    for (const col of validMoves) {
-        const testBoard = board.map(r => [...r]);
-        for (let r = ROWS - 1; r >= 0; r--) {
-            if (testBoard[r][col] === 0) { testBoard[r][col] = AI; break; }
+interface MCTSNode {
+    board: number[][];
+    player: number;       // whose turn it is at this node
+    move: number | null;  // the move that led to this node
+    parent: MCTSNode | null;
+    children: MCTSNode[];
+    wins: number;
+    visits: number;
+    untriedMoves: number[];
+}
+
+const createMCTSNode = (board: number[][], player: number, move: number | null, parent: MCTSNode | null): MCTSNode => {
+    return {
+        board,
+        player,
+        move,
+        parent,
+        children: [],
+        wins: 0,
+        visits: 0,
+        untriedMoves: getValidMoves(board),
+    };
+};
+
+const ucb1 = (node: MCTSNode, parentVisits: number, explorationParam: number = 1.41): number => {
+    if (node.visits === 0) return Infinity;
+    return (node.wins / node.visits) + explorationParam * Math.sqrt(Math.log(parentVisits) / node.visits);
+};
+
+const mctsSelectChild = (node: MCTSNode): MCTSNode => {
+    let bestChild = node.children[0];
+    let bestUCB = -Infinity;
+    for (const child of node.children) {
+        const u = ucb1(child, node.visits);
+        if (u > bestUCB) {
+            bestUCB = u;
+            bestChild = child;
         }
-        if (checkWinStatic(testBoard) === AI) return col;
+    }
+    return bestChild;
+};
+
+const mctsExpand = (node: MCTSNode): MCTSNode => {
+    const moveIdx = Math.floor(Math.random() * node.untriedMoves.length);
+    const move = node.untriedMoves.splice(moveIdx, 1)[0];
+    const newBoard = dropPieceStatic(node.board, move, node.player);
+    const nextPlayer = node.player === AI ? PLAYER : AI;
+    const child = createMCTSNode(newBoard!, nextPlayer, move, node);
+    node.children.push(child);
+    return child;
+};
+
+const mctsSimulate = (board: number[][], startPlayer: number): number => {
+    let currentBoard = board.map(r => [...r]);
+    let player = startPlayer;
+
+    // eslint-disable-next-line no-constant-condition
+    while (true) {
+        const win = checkWinStatic(currentBoard);
+        if (win) return win;
+
+        const valid = getValidMoves(currentBoard);
+        if (valid.length === 0) return 0; // draw
+
+        const col = valid[Math.floor(Math.random() * valid.length)];
+        const nb = dropPieceStatic(currentBoard, col, player);
+        if (!nb) return 0;
+        currentBoard = nb;
+        player = player === AI ? PLAYER : AI;
+    }
+};
+
+const mctsBackpropagate = (node: MCTSNode | null, winner: number) => {
+    let current = node;
+    while (current !== null) {
+        current.visits++;
+        // The win is from the perspective of the AI
+        if (winner === AI) {
+            current.wins++;
+        } else if (winner === 0) {
+            current.wins += 0.5; // half credit for draw
+        }
+        current = current.parent;
+    }
+};
+
+const mctsSearch = (board: number[][], iterations: number = 3000): number => {
+    const root = createMCTSNode(board, AI, null, null);
+
+    for (let i = 0; i < iterations; i++) {
+        // 1. Selection — traverse tree using UCB1
+        let node = root;
+        while (node.untriedMoves.length === 0 && node.children.length > 0) {
+            node = mctsSelectChild(node);
+        }
+
+        // 2. Expansion — add a new child if not terminal
+        const win = checkWinStatic(node.board);
+        if (node.untriedMoves.length > 0 && !win) {
+            node = mctsExpand(node);
+        }
+
+        // 3. Simulation — random playout from this node
+        const result = mctsSimulate(node.board, node.player);
+
+        // 4. Backpropagation — update stats up the tree
+        mctsBackpropagate(node, result);
     }
 
-    // 2. Block opponent's immediate win
-    for (const col of validMoves) {
-        const testBoard = board.map(r => [...r]);
-        for (let r = ROWS - 1; r >= 0; r--) {
-            if (testBoard[r][col] === 0) { testBoard[r][col] = PLAYER; break; }
-        }
-        if (checkWinStatic(testBoard) === PLAYER) return col;
+    // Pick the child with the most visits (most robust)
+    if (root.children.length === 0) {
+        const valid = getValidMoves(board);
+        return valid[Math.floor(Math.random() * valid.length)];
     }
 
-    // 3. Pick the column with the best single-ply heuristic score
-    let bestScore = -Infinity;
-    let bestCol = validMoves[Math.floor(Math.random() * validMoves.length)];
-    for (const col of validMoves) {
-        const testBoard = board.map(r => [...r]);
-        for (let r = ROWS - 1; r >= 0; r--) {
-            if (testBoard[r][col] === 0) { testBoard[r][col] = AI; break; }
+    let bestChild = root.children[0];
+    let bestVisits = -1;
+    for (const child of root.children) {
+        if (child.visits > bestVisits) {
+            bestVisits = child.visits;
+            bestChild = child;
         }
-        const s = scoreBoard(testBoard, AI);
-        if (s > bestScore) { bestScore = s; bestCol = col; }
     }
-    return bestCol;
+
+    return bestChild.move!;
+};
+
+// ========================================
+// AI ALGORITHM 4: Q-LEARNING (Insane)
+// ========================================
+// Uses pre-trained Q-table loaded from /public/q-table.json.
+// Falls back to minimax if state not found in Q-table.
+
+type QTable = Record<string, Record<string, number>>;
+
+const boardKey = (board: number[][]): string => {
+    return board.map(r => r.join('')).join('');
+};
+
+const qLearningMove = (board: number[][], qTable: QTable | null): number => {
+    const validMoves = getValidMoves(board);
+    if (validMoves.length === 0) return -1;
+
+    // Always check for immediate win/block first
+    for (const col of validMoves) {
+        const nb = dropPieceStatic(board, col, AI);
+        if (nb && checkWinStatic(nb) === AI) return col;
+    }
+    for (const col of validMoves) {
+        const nb = dropPieceStatic(board, col, PLAYER);
+        if (nb && checkWinStatic(nb) === PLAYER) return col;
+    }
+
+    if (qTable) {
+        const state = boardKey(board);
+        const stateActions = qTable[state];
+
+        if (stateActions) {
+            // Find best action from Q-table among valid moves
+            let bestCol = validMoves[0];
+            let bestQ = -Infinity;
+            for (const col of validMoves) {
+                const q = stateActions[String(col)] || 0;
+                if (q > bestQ) {
+                    bestQ = q;
+                    bestCol = col;
+                }
+            }
+            // Only use Q-table if we have meaningful Q-values
+            if (bestQ > -Infinity) {
+                return bestCol;
+            }
+        }
+    }
+
+    // Fallback: use minimax depth 4 for states not in Q-table
+    const [bestCol] = minimax(board, 4, -Infinity, Infinity, true);
+    return bestCol!;
+
 };
 
 // --- MODAL COMPONENT ---
@@ -267,7 +482,8 @@ function GameContent() {
     const router = useRouter();
     const paramDifficulty = searchParams.get('difficulty');
     const difficultyIdx = paramDifficulty !== null ? Number(paramDifficulty) : 1;
-    const difficulties = ['Easy', 'Medium', 'Hard'];
+    const difficulties = ['Easy', 'Medium', 'Hard', 'Insane'];
+    const algorithmLabels = ['Greedy / Heuristic', 'Minimax (α-β)', 'MCTS', 'Q-Learning (RL)'];
     const { styles } = useTheme();
 
     const [board, setBoard] = useState(Array(ROWS).fill(null).map(() => Array(COLS).fill(0)));
@@ -279,6 +495,30 @@ function GameContent() {
     const [hintColumn, setHintColumn] = useState<number | null>(null);
     const [isProcessing, setIsProcessing] = useState(false);
     const [delayedWinner, setDelayedWinner] = useState<number | 'draw' | null>(null);
+
+    // Q-table for Insane mode
+    const qTableRef = useRef<QTable | null>(null);
+    const [qTableLoaded, setQTableLoaded] = useState(false);
+
+    // Load Q-table on mount if Insane mode
+    useEffect(() => {
+        if (difficultyIdx === 3 && !qTableLoaded) {
+            fetch('/q-table.json')
+                .then(res => {
+                    if (!res.ok) throw new Error('Q-table not found');
+                    return res.json();
+                })
+                .then(data => {
+                    qTableRef.current = data;
+                    setQTableLoaded(true);
+                    console.log(`Q-table loaded: ${Object.keys(data).length} states`);
+                })
+                .catch(err => {
+                    console.warn('Q-table load failed, will use minimax fallback:', err);
+                    setQTableLoaded(true); // still allow play
+                });
+        }
+    }, [difficultyIdx, qTableLoaded]);
 
     const checkWin = useCallback((currentBoard: number[][]) => {
         // Horizontal
@@ -327,6 +567,22 @@ function GameContent() {
         return null;
     };
 
+    // --- AI Move Selection ---
+    const getAIMove = useCallback((currentBoard: number[][]): number => {
+        switch (difficultyIdx) {
+            case 0: // Easy - Greedy
+                return greedyMove(currentBoard);
+            case 1: // Medium - Minimax depth 5
+                return minimax(currentBoard, 5, -Infinity, Infinity, true)[0]!;
+            case 2: // Hard - MCTS
+                return mctsSearch(currentBoard, 3000);
+            case 3: // Insane - Q-Learning
+                return qLearningMove(currentBoard, qTableRef.current);
+            default:
+                return minimax(currentBoard, 5, -Infinity, Infinity, true)[0]!;
+        }
+    }, [difficultyIdx]);
+
     const handleCellClick = (col: number) => {
         if (winner || isProcessing || currentPlayer !== PLAYER) return;
         const nextBoard = dropPiece(board, col, PLAYER);
@@ -353,11 +609,7 @@ function GameContent() {
     useEffect(() => {
         if (currentPlayer === AI && !winner && isProcessing) {
             const timer = setTimeout(() => {
-                // Easy: greedy single-ply approach (no minimax)
-                // Medium: minimax depth 5 | Hard: minimax depth 7
-                const bestCol = difficultyIdx === 0
-                    ? greedyMove(board)
-                    : minimax(board, difficultyIdx === 1 ? 5 : 7, -Infinity, Infinity, true)[0];
+                const bestCol = getAIMove(board);
 
                 const nextBoard = dropPiece(board, bestCol!, AI);
                 if (nextBoard) {
@@ -370,19 +622,16 @@ function GameContent() {
                             setDelayedWinner(winResult.winner as any);
                         }, 2000);
                         setWinningCells(winResult.cells as any);
-                        setTimeout(() => {
-                            setDelayedWinner(winResult.winner as any);
-                        }, 2000);
                     } else {
                         setCurrentPlayer(PLAYER);
                         setIsProcessing(false);
                     }
                 }
                 setIsProcessing(false);
-            }, 600);
+            }, difficultyIdx === 2 ? 800 : 600); // slightly longer for MCTS
             return () => clearTimeout(timer);
         }
-    }, [currentPlayer, board, winner, isProcessing, difficultyIdx, checkWin]);
+    }, [currentPlayer, board, winner, isProcessing, difficultyIdx, checkWin, getAIMove]);
 
     const handleUndo = () => {
         if (history.length === 0 || isProcessing || winner !== null) return;
@@ -455,7 +704,7 @@ function GameContent() {
                         </button>
                         <div className="text-white">
                             <p className="text-[10px] md:text-sm opacity-60 uppercase tracking-widest font-bold">Difficulty</p>
-                            <p className="text-lg md:text-xl font-black text-yellow-400">{difficulties[difficultyIdx]}</p>
+                            <p className={`text-lg md:text-xl font-black ${difficultyIdx === 0 ? 'text-green-400' : difficultyIdx === 1 ? 'text-yellow-400' : difficultyIdx === 2 ? 'text-red-400' : 'text-purple-400'}`}>{difficulties[difficultyIdx]}</p>
                         </div>
                     </div>
 
@@ -468,8 +717,8 @@ function GameContent() {
                     </div>
 
                     <div className="hidden md:flex flex-col items-end gap-1">
-                        <p className="text-sm opacity-60 uppercase tracking-widest font-bold text-white">Connect 4</p>
-                        <p className="text-xl font-black text-white">Classic Mode</p>
+                        <p className="text-sm opacity-60 uppercase tracking-widest font-bold text-white">Algorithm</p>
+                        <p className="text-lg font-black text-white">{algorithmLabels[difficultyIdx]}</p>
                     </div>
                 </div>
 
@@ -520,4 +769,3 @@ export default function GamePage() {
         </Suspense>
     );
 }
-
