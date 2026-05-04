@@ -414,7 +414,6 @@ const qLearningMove = (board: number[][], qTable: QTable | null): number => {
     // Fallback: use minimax depth 4 for states not in Q-table
     const [bestCol] = minimax(board, 4, -Infinity, Infinity, true);
     return bestCol!;
-
 };
 
 // --- MODAL COMPONENT ---
